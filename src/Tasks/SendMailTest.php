@@ -1,14 +1,19 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Sunnysideup\EmailTest\Tasks;
 
-use SilverStripe\Control\Director;
 use SilverStripe\Control\Email\Email;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Core\Kernel;
 use SilverStripe\Dev\BuildTask;
+use SilverStripe\Dev\PolyOutput;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Symfony\Component\Mailer\MailerInterface;
 
@@ -18,11 +23,23 @@ use Symfony\Component\Mailer\MailerInterface;
  */
 class SendMailTest extends BuildTask
 {
-    protected $title = 'Test if emails are working';
+    protected string $title = 'Test if emails are working';
 
-    private static $segment = 'testemail';
+    protected static string $commandName = 'test-email';
 
-    public function run($request)
+    protected static string $description = 'Sends test emails via PHP mail and Silverstripe Mailer to verify configuration.';
+
+    public function getOptions(): array
+    {
+        return [
+            InputOption::create('from', null, InputOption::VALUE_OPTIONAL, 'Email address to send from'),
+            InputOption::create('to', null, InputOption::VALUE_OPTIONAL, 'Email address to send to'),
+            InputOption::create('subject', null, InputOption::VALUE_OPTIONAL, 'Email subject'),
+            InputOption::create('message', null, InputOption::VALUE_OPTIONAL, 'Email message body'),
+        ];
+    }
+
+    protected function execute(InputInterface $input, PolyOutput $output): int
     {
         /** @var Kernel $kernel */
         $kernel = Injector::inst()->get(Kernel::class);
@@ -30,99 +47,59 @@ class SendMailTest extends BuildTask
 
         $adminEmail = Config::inst()->get(Email::class, 'admin_email');
         if (is_array($adminEmail)) {
-            $keys = array_keys($adminEmail);
-            $adminEmail = array_pop($keys);
+            $adminEmail = (string) array_key_first($adminEmail);
         }
 
-        $from = $request->requestVar('from') ?: $adminEmail;
-        $to = $request->requestVar('to') ?: $adminEmail;
-        $subject = $request->requestVar('subject') ?: 'testing email';
-        $message = $request->requestVar('message') ?: 'Message goes here';
+        $from = $input->getOption('from') ?: $adminEmail;
+        $to = $input->getOption('to') ?: $adminEmail;
+        $subject = $input->getOption('subject') ?: 'testing email';
+        $message = $input->getOption('message') ?: 'Message goes here';
+
         $mailProvider = Injector::inst()->get(MailerInterface::class);
-        if (Director::is_cli()) {
-            echo '
 
-from: ' . Convert::raw2att($from) . '
+        $output->writeln('From: ' . Convert::raw2att((string) $from));
+        $output->writeln('To: ' . Convert::raw2att((string) $to));
+        $output->writeln('Subject: ' . Convert::raw2att((string) $subject));
+        $output->writeln('Message: ' . Convert::raw2att((string) $message));
 
-to: ' . Convert::raw2att($to) . '
+        if ($input->getOption('from')) {
+            $output->writeln("\n==========================");
+            $output->writeln("Outcome");
+            $output->writeln("==========================\n");
 
-subject:' . Convert::raw2att($subject) . '" /><br/><br/>
+            // 1. Native PHP Mail
+            $outcome = mail((string) $to, $subject . ' raw mail', (string) $message);
+            $output->writeln('PHP mail sent: ' . ($outcome ? 'CHECK EMAIL TO VERIFY' : 'NO'));
 
-message: ' . Convert::raw2att($message) . '
-
-Change values like this: sake dev/tasks/testemail to=a@b.com from=c@d.com subject=test message=hello
-            ';
-        } else {
-            echo '
-                <style>
-                    input {width: 80vw; max-width: 500px; padding: 5px;}
-                </style>
-                <form action="" method="' . $this->formMethod() . '">
-                    from: <br/><input name="from" value="' . Convert::raw2att($from) . '" /><br/><br/>
-                    to: <br/><input name="to" value="' . Convert::raw2att($to) . '" /><br/><br/>
-                    subject: <br/><input name="subject" value="' . Convert::raw2att($subject) . '" /><br/><br/>
-                    message: <br/><input name="message" value="' . Convert::raw2att($message) . '" /><br/><br/>
-                    <input type="submit" />
-                </form>
-            ';
-        }
-
-        if ($request->requestVar('from')) {
-            if (Director::is_cli()) {
-                echo '
-==========================
-Outcome
-==========================
-                ';
-            } else {
-                echo '<h1>Outcome</h1>';
-            }
-
-            $outcome = mail($to, $subject . ' raw mail', $message);
-            echo 'PHP mail sent: ' . ($outcome ? 'NO' : 'CHECK EMAIL TO VERIFY') . $this->newLine();
-
+            // 2. Silverstripe Email (Method 1)
             try {
-                $email = new Email($from, $to, $subject . ' silverstripe message', $message);
+                $email = Email::create($from, $to, $subject . ' silverstripe message', $message);
                 $email->sendPlain();
                 $outcome = true;
             } catch (\Exception $e) {
                 $outcome = false;
-                echo '<div>Mail send error: <span style="color:red">' . $e->getMessage() . '</span></div>' . $this->newLine();
+                $output->writeln('Mail send error (Method 1): ' . $e->getMessage());
             }
-            echo 'Silverstripe e-mail #1 sent: ' . ($outcome === false ? 'NO' : 'CHECK EMAIL TO VERIFY') . $this->newLine();
-            echo 'Mail Service Provider: ' . get_class($mailProvider) . $this->newLine();
-            echo '<h2>Attempt #2</h2>';
-            $email = Email::create($from, $to, $subject);
-            $email->text('My plain text email content');
+            $output->writeln('Silverstripe e-mail #1 sent: ' . ($outcome ? 'CHECK EMAIL TO VERIFY' : 'NO'));
+
+            // 3. Silverstripe Email (Method 2)
+            $email2 = Email::create($from, $to, $subject);
+            $email2->text('My plain text email content');
             try {
-                $email->send();
+                $email2->send();
                 $outcome = true;
             } catch (TransportExceptionInterface $e) {
                 $outcome = false;
-                echo '<div>Mail send error: <span style="color:red">' . $e->getMessage() . '</span></div>' . $this->newLine();
+                $output->writeln('Mail send error (Method 2): ' . $e->getMessage());
             }
-            echo 'Silverstripe e-mail #1 sent: ' . ($outcome === false ? 'NO' : 'CHECK EMAIL TO VERIFY') . $this->newLine();
-            echo 'Mail Service Provider: ' . get_class($mailProvider) . $this->newLine();
-        }
-    }
 
-    protected function newLine(): string
-    {
-        if (Director::is_cli()) {
-            return '
-
-            ';
+            $output->writeln('Silverstripe e-mail #2 sent: ' . ($outcome ? 'CHECK EMAIL TO VERIFY' : 'NO'));
+            $output->writeln('Mail Service Provider: ' . get_class($mailProvider));
+        } else {
+            $output->writeln("\nHint: Provide a 'from' option to trigger the send test.");
+            $output->writeln("Example: sake dev/tasks/test-email from=me@example.com to=you@example.com");
         }
 
-        return '<br /><br />';
-    }
-
-    protected function formMethod(): string
-    {
-        if (Director::is_cli()) {
-            return 'get';
-        }
-
-        return 'post';
+        return Command::SUCCESS;
     }
 }
